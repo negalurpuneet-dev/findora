@@ -12,7 +12,7 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 
 from pathlib import Path
 import os
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from django.core.exceptions import ImproperlyConfigured
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -102,6 +102,9 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
+SESSION_ENGINE = 'django.contrib.sessions.backends.db'
+SESSION_SERIALIZER = 'django.contrib.sessions.serializers.JSONSerializer'
+
 ROOT_URLCONF = 'config.urls'
 
 TEMPLATES = [
@@ -125,29 +128,88 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-required_database_variables = ('DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST', 'DB_PORT')
-missing_database_variables = [
-    name for name in required_database_variables if not os.environ.get(name)
-]
-if not DEBUG and missing_database_variables:
-    raise ImproperlyConfigured(
-        'Set these PostgreSQL environment variables: '
-        + ', '.join(missing_database_variables)
+database_url = os.environ.get('DATABASE_URL', '').strip()
+database_target = os.environ.get(
+    'DATABASE_TARGET',
+    'neon' if IS_VERCEL or not DEBUG else 'local',
+).strip().lower()
+
+if database_url:
+    parsed_database_url = urlsplit(database_url)
+    if parsed_database_url.scheme not in {'postgres', 'postgresql'}:
+        raise ImproperlyConfigured('DATABASE_URL must use the postgres or postgresql scheme.')
+    try:
+        database_port = parsed_database_url.port or 5432
+    except ValueError as error:
+        raise ImproperlyConfigured('DATABASE_URL contains an invalid port.') from error
+    database_name = unquote(parsed_database_url.path.lstrip('/'))
+    database_user = unquote(parsed_database_url.username or '')
+    database_password = unquote(parsed_database_url.password or '')
+    database_host = parsed_database_url.hostname or ''
+    database_url_host = database_host.lower()
+    url_sslmode = parse_qs(parsed_database_url.query).get('sslmode', [''])[-1]
+    default_sslmode = (
+        'require'
+        if IS_VERCEL or database_url_host.endswith('.neon.tech')
+        else ''
     )
+    database_sslmode = (
+        os.environ.get('DB_SSLMODE') or url_sslmode or default_sslmode
+    ).strip()
+    if not database_password and (
+        IS_VERCEL or database_url_host.endswith('.neon.tech')
+    ):
+        raise ImproperlyConfigured('DATABASE_URL must include the Neon database password.')
+elif database_target == 'neon' or IS_VERCEL or not DEBUG:
+    required_database_variables = ('DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_HOST')
+    missing_database_variables = [
+        name for name in required_database_variables if not os.environ.get(name)
+    ]
+    if missing_database_variables:
+        raise ImproperlyConfigured(
+            'Set these Neon PostgreSQL environment variables: '
+            + ', '.join(missing_database_variables)
+        )
+    database_name = os.environ['DB_NAME']
+    database_user = os.environ['DB_USER']
+    database_password = os.environ['DB_PASSWORD']
+    database_host = os.environ['DB_HOST']
+    try:
+        database_port = int(os.environ.get('DB_PORT', '5432'))
+    except ValueError as error:
+        raise ImproperlyConfigured('DB_PORT must be an integer.') from error
+    database_sslmode = os.environ.get('DB_SSLMODE', 'require').strip()
+else:
+    if database_target != 'local':
+        raise ImproperlyConfigured('DATABASE_TARGET must be either local or neon.')
+    database_name = os.environ.get('LOCAL_DB_NAME', 'findora_db')
+    database_user = os.environ.get('LOCAL_DB_USER', 'postgres')
+    database_password = os.environ.get('LOCAL_DB_PASSWORD', '')
+    database_host = os.environ.get('LOCAL_DB_HOST', '127.0.0.1')
+    try:
+        database_port = int(os.environ.get('LOCAL_DB_PORT', '5432'))
+    except ValueError as error:
+        raise ImproperlyConfigured('LOCAL_DB_PORT must be an integer.') from error
+    database_sslmode = os.environ.get('LOCAL_DB_SSLMODE', '').strip()
 
-database_sslmode = os.environ.get('DB_SSLMODE', 'require' if not DEBUG else '').strip()
-if IS_VERCEL and database_sslmode.lower() != 'require':
-    raise ImproperlyConfigured('Set DB_SSLMODE=require for the Neon database on Vercel.')
+if not database_name or not database_host or not database_user:
+    raise ImproperlyConfigured('The PostgreSQL database name, host, and user are required.')
+if (
+    IS_VERCEL or database_host.lower().endswith('.neon.tech')
+) and database_sslmode.lower() != 'require':
+    raise ImproperlyConfigured('Set DB_SSLMODE=require for the Neon PostgreSQL connection.')
 
+DATABASE_TARGET = database_target
+database_options = {'sslmode': database_sslmode} if database_sslmode else {}
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.postgresql',
-        'NAME': os.environ.get('DB_NAME', 'findora_db'),
-        'USER': os.environ.get('DB_USER', 'postgres'),
-        'PASSWORD': os.environ.get('DB_PASSWORD', ''),
-        'HOST': os.environ.get('DB_HOST', '127.0.0.1'),
-        'PORT': os.environ.get('DB_PORT', '5432'),
-        'OPTIONS': {'sslmode': database_sslmode} if database_sslmode else {},
+        'NAME': database_name,
+        'USER': database_user,
+        'PASSWORD': database_password,
+        'HOST': database_host,
+        'PORT': database_port,
+        'OPTIONS': database_options,
     }
 }
 
@@ -189,6 +251,8 @@ USE_TZ = True
 STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 STATICFILES_DIRS = [BASE_DIR / 'static']
+MEDIA_URL = '/media/'
+MEDIA_ROOT = BASE_DIR / 'media'
 STORAGES = {
     'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
     'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage'},
@@ -198,7 +262,17 @@ STORAGES = {
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
-EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+EMAIL_BACKEND = os.environ.get(
+    'EMAIL_BACKEND',
+    'django.core.mail.backends.console.EmailBackend',
+)
+EMAIL_HOST = os.environ.get('EMAIL_HOST', '')
+EMAIL_PORT = int(os.environ.get('EMAIL_PORT', '587'))
+EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_TLS = os.environ.get('EMAIL_USE_TLS', 'true').lower() == 'true'
+EMAIL_USE_SSL = os.environ.get('EMAIL_USE_SSL', 'false').lower() == 'true'
+DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'no-reply@findora.local')
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 LOGIN_URL = 'login'
 LOGIN_REDIRECT_URL = 'dashboard'
@@ -212,3 +286,9 @@ if not DEBUG:
     X_FRAME_OPTIONS = 'DENY'
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     USE_X_FORWARDED_HOST = True
+    if IS_VERCEL:
+        SECURE_HSTS_SECONDS = int(os.environ.get('SECURE_HSTS_SECONDS', '31536000'))
+        SECURE_HSTS_INCLUDE_SUBDOMAINS = (
+            os.environ.get('SECURE_HSTS_INCLUDE_SUBDOMAINS', 'true').lower() == 'true'
+        )
+        SECURE_HSTS_PRELOAD = os.environ.get('SECURE_HSTS_PRELOAD', 'false').lower() == 'true'

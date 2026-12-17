@@ -1,5 +1,67 @@
 
 (() => {
+    const registrationRole = document.querySelector('[data-registration-role]');
+    const providerFields = document.querySelectorAll('[data-provider-field]');
+
+    if (registrationRole && providerFields.length) {
+        const updateProviderFieldsVisibility = () => {
+            const isProvider = registrationRole.value === 'provider';
+            providerFields.forEach((field) => {
+                const wrapper = field.closest('[data-provider-field-wrapper]');
+                if (wrapper) {
+                    wrapper.hidden = !isProvider;
+                }
+                field.required = Boolean(
+                    isProvider && wrapper && wrapper.dataset.providerRequired === 'true'
+                );
+            });
+        };
+
+        registrationRole.addEventListener('change', updateProviderFieldsVisibility);
+        updateProviderFieldsVisibility();
+    }
+
+    document.querySelectorAll('[data-password-toggle]').forEach((toggle) => {
+        const password = document.getElementById(toggle.getAttribute('aria-controls'));
+        if (!password) {
+            return;
+        }
+
+        toggle.addEventListener('click', () => {
+            const reveal = password.type === 'password';
+            password.type = reveal ? 'text' : 'password';
+            toggle.setAttribute('aria-label', `${reveal ? 'Hide' : 'Show'} ${toggle.dataset.passwordLabel}`);
+            toggle.setAttribute('aria-pressed', String(reveal));
+        });
+    });
+
+    const profilePictureInput = document.querySelector('[data-profile-picture-input]');
+    const profilePicturePreview = document.querySelector('[data-profile-picture-preview]');
+    if (profilePictureInput && profilePicturePreview) {
+        let previewUrl = null;
+        profilePictureInput.addEventListener('change', () => {
+            const [file] = profilePictureInput.files;
+            if (!file) {
+                return;
+            }
+            if (previewUrl) {
+                URL.revokeObjectURL(previewUrl);
+            }
+            previewUrl = URL.createObjectURL(file);
+            let image = profilePicturePreview.querySelector('img');
+            if (!image) {
+                image = document.createElement('img');
+                const placeholder = profilePicturePreview.querySelector('span');
+                if (placeholder) {
+                    placeholder.remove();
+                }
+                profilePicturePreview.insertBefore(image, profilePicturePreview.firstChild);
+            }
+            image.src = previewUrl;
+            image.alt = 'Selected profile picture preview';
+        });
+    }
+
     const menuButton = document.querySelector('.menu-toggle');
     const navigation = document.querySelector('#main-nav');
 

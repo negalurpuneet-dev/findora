@@ -8,11 +8,13 @@ class Profile(models.Model):
     class Role(models.TextChoices):
         CUSTOMER = 'customer', 'Customer'
         PROVIDER = 'provider', 'Service provider'
+        STAFF = 'staff', 'Staff/Admin'
 
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='profile')
     role = models.CharField(max_length=12, choices=Role.choices, default=Role.CUSTOMER)
     phone = models.CharField(max_length=30, blank=True)
     locality = models.CharField(max_length=120, blank=True)
+    profile_picture = models.ImageField(upload_to='profile_pictures/', blank=True)
     is_demo = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -71,9 +73,16 @@ class AdminAuditLog(models.Model):
 
 class ProviderProfile(models.Model):
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='provider_profile')
+    category = models.ForeignKey(
+        'Category',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='provider_profiles',
+    )
     business_name = models.CharField(max_length=120, blank=True)
     bio = models.TextField(blank=True)
-    skills = models.CharField(max_length=255, blank=True)
+    skills = models.TextField(blank=True)
     experience_years = models.PositiveSmallIntegerField(default=0)
     service_areas = models.CharField(max_length=255, blank=True)
     availability = models.CharField(max_length=255, blank=True)
@@ -153,6 +162,7 @@ class Booking(models.Model):
     listing = models.ForeignKey(ServiceListing, on_delete=models.PROTECT, related_name='bookings')
     issue_description = models.TextField()
     address = models.CharField(max_length=255)
+    contact_phone = models.CharField(max_length=18, blank=True)
     locality = models.CharField(max_length=120)
     preferred_date = models.DateField()
     preferred_time = models.TimeField()

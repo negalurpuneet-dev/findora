@@ -15,4 +15,6 @@ env/
 *.p12
 *.pfx
 credentials*.json
+/findora_demo_credentials.csv
 .pytest_cache/
+.vercel

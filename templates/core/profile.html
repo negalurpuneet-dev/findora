@@ -1,0 +1,63 @@
+{% extends 'core/base.html' %}
+{% block title %}My Profile | Findora{% endblock %}
+{% block content %}
+<section class="profile-page">
+    <header class="profile-hero">
+        <div class="profile-avatar">
+            {% if profile.profile_picture %}
+                <img src="{% url 'profile_photo' %}" alt="Your profile picture">
+            {% else %}
+                <span aria-hidden="true">{{ user.get_full_name|default:user.username|slice:":1"|upper }}</span>
+            {% endif %}
+        </div>
+        <div class="profile-identity">
+            <p class="eyebrow">MY FINDORA</p>
+            <h1>{{ user.get_full_name|default:user.username }}</h1>
+            <p>@{{ user.username }}</p>
+        </div>
+        <a class="button" href="{% url 'profile_update' %}">Edit Profile</a>
+    </header>
+
+    <div class="profile-layout">
+        <section class="profile-card">
+            <div class="profile-card-heading"><div><p class="eyebrow">PERSONAL DETAILS</p><h2>Profile information</h2></div></div>
+            <dl class="profile-details">
+                <div><dt>Full name</dt><dd>{{ user.get_full_name|default:"Not provided" }}</dd></div>
+                <div><dt>Username</dt><dd>{{ user.username }}</dd></div>
+                <div><dt>Email</dt><dd>{{ user.email|default:"Not provided" }}</dd></div>
+                <div><dt>Phone number</dt><dd>{{ profile.phone|default:"Not provided" }}</dd></div>
+                <div><dt>User role</dt><dd>{{ role_label }}</dd></div>
+            </dl>
+        </section>
+
+        {% if provider_profile %}
+        <section class="profile-card">
+            <div class="profile-card-heading"><div><p class="eyebrow">PROVIDER DETAILS</p><h2>Professional profile</h2></div></div>
+            <dl class="profile-details">
+                <div><dt>Service category</dt><dd>{{ provider_profile.category.name|default:"Not provided" }}</dd></div>
+                <div><dt>Skills</dt><dd>{{ provider_profile.skills|default:"Not provided" }}</dd></div>
+                <div><dt>Service location</dt><dd>{{ profile.locality|default:"Not provided" }}</dd></div>
+                <div><dt>Service area</dt><dd>{{ provider_profile.service_areas|default:"Not provided" }}</dd></div>
+                <div><dt>Experience</dt><dd>{{ provider_profile.experience_years }} years</dd></div>
+            </dl>
+        </section>
+        {% endif %}
+
+        <section class="profile-card profile-security">
+            <div class="profile-card-heading"><div><p class="eyebrow">SECURITY</p><h2>Password and account</h2></div></div>
+            <a class="profile-action" href="{% url 'password_change' %}"><span>Change password</span><span aria-hidden="true">→</span></a>
+            <form method="post" action="{% url 'logout' %}" class="profile-logout-form">
+                {% csrf_token %}
+                <button class="profile-action profile-logout" type="submit"><span>Log out</span><span aria-hidden="true">→</span></button>
+            </form>
+        </section>
+        {% if not user.is_staff %}
+        <section class="profile-card profile-bookings">
+            <div class="profile-card-heading"><div><p class="eyebrow">YOUR ACTIVITY</p><h2>My Bookings</h2></div></div>
+            <p class="muted">Review your requests, booking history, and service updates.</p>
+            <a class="button button-outline" href="{% url 'booking_list' %}">Open booking history</a>
+        </section>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

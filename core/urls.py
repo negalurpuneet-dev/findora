@@ -1,5 +1,5 @@
 from django.contrib.auth import views as auth_views
-from django.urls import path
+from django.urls import path, reverse_lazy
 
 from . import views
 
@@ -12,8 +12,33 @@ urlpatterns = [
     path('register/', views.register, name='register'),
     path('login/', auth_views.LoginView.as_view(template_name='core/form_page.html', extra_context={'title': 'Welcome back', 'submit_label': 'Log in'}), name='login'),
     path('logout/', auth_views.LogoutView.as_view(), name='logout'),
+    path('password/change/', auth_views.PasswordChangeView.as_view(
+        template_name='core/form_page.html',
+        success_url=reverse_lazy('profile'),
+        extra_context={'title': 'Change password', 'submit_label': 'Update password'},
+    ), name='password_change'),
+    path('password/reset/', auth_views.PasswordResetView.as_view(
+        template_name='core/form_page.html',
+        email_template_name='registration/password_reset_email.html',
+        subject_template_name='registration/password_reset_subject.txt',
+        success_url=reverse_lazy('password_reset_done'),
+        extra_context={'title': 'Reset your password', 'submit_label': 'Send reset link'},
+    ), name='password_reset'),
+    path('password/reset/done/', auth_views.PasswordResetDoneView.as_view(
+        template_name='core/password_reset_done.html',
+    ), name='password_reset_done'),
+    path('password/reset/<uidb64>/<token>/', views.FindoraPasswordResetConfirmView.as_view(
+        template_name='core/form_page.html',
+        success_url=reverse_lazy('password_reset_complete'),
+        extra_context={'title': 'Set a new password', 'submit_label': 'Save new password'},
+    ), name='password_reset_confirm'),
+    path('password/reset/complete/', auth_views.PasswordResetCompleteView.as_view(
+        template_name='core/password_reset_complete.html',
+    ), name='password_reset_complete'),
     path('dashboard/', views.dashboard, name='dashboard'),
-    path('profile/', views.profile_update, name='profile_update'),
+    path('profile/', views.profile_settings, name='profile'),
+    path('profile/edit/', views.profile_update, name='profile_update'),
+    path('profile/photo/', views.profile_photo, name='profile_photo'),
     path('provider/profile/', views.provider_profile_update, name='provider_profile_update'),
     path('provider/listings/new/', views.listing_create, name='listing_create'),
     path('provider/listings/<int:listing_id>/edit/', views.listing_update, name='listing_update'),

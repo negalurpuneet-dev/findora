@@ -7,7 +7,7 @@
     <meta name="theme-color" content="#176b52">
     <meta name="description" content="Findora helps you discover local service professionals and track your booking requests.">
     <title>{% block title %}Findora | Find Local Help. Book with Confidence.{% endblock %}</title>
-    <link rel="stylesheet" href="{% static 'core/site.css' %}">
+    <link rel="stylesheet" href="{% static 'core/site.css' %}?v=profile-settings-1">
     <script src="{% static 'core/site.js' %}" defer></script>
 </head>
 <body>
@@ -23,7 +23,7 @@
         <a href="{% url 'about' %}"{% if request.resolver_match.url_name == 'about' %} aria-current="page"{% endif %}>About</a>
         {% if user.is_authenticated %}
             <a href="{% url 'dashboard' %}"{% if request.resolver_match.url_name == 'dashboard' or request.resolver_match.url_name == 'staff_dashboard' %} aria-current="page"{% endif %}>Dashboard</a>
-            {% if not user.is_staff %}<a class="button button-small nav-join" href="{% url 'booking_list' %}">My bookings</a>{% endif %}
+            <a class="button button-small nav-join" href="{% url 'profile' %}"{% if request.resolver_match.url_name == 'profile' %} aria-current="page"{% endif %}>My Profile</a>
             <form class="inline-form" method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="nav-button" type="submit">Log out</button></form>
         {% else %}
             <a href="{% url 'login' %}"{% if request.resolver_match.url_name == 'login' %} aria-current="page"{% endif %}>Log in</a>

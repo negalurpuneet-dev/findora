@@ -10,14 +10,15 @@
         </div>
         <h3><a href="{% url 'provider_detail' listing.provider_id %}">{{ listing.title }}</a></h3>
         <p>{{ listing.description|truncatewords:22 }}</p>
+        <p class="listing-skills"><strong>Provider skills:</strong> {{ listing.provider.provider_profile.skills|default:"Not listed yet" }}</p>
         <div class="provider-line">
             <span class="avatar" aria-hidden="true">{{ listing.provider.first_name|default:listing.provider.username|slice:":1"|upper }}</span>
-            <span class="provider-summary"><strong>{{ listing.provider.provider_profile.business_name|default:listing.provider.get_full_name|default:listing.provider.username }}</strong><small>{{ listing.service_area }} · {{ listing.provider.provider_profile.experience_years }} years' experience</small></span>
+            <span class="provider-summary"><strong>{{ listing.provider.provider_profile.business_name|default:listing.provider.get_full_name|default:listing.provider.username }}</strong><small>{{ listing.service_area }} · {{ listing.provider.provider_profile.experience_years }} years' experience{% if listing.provider.profile.phone %} · {{ listing.provider.profile.phone }}{% endif %}</small></span>
             <span class="verified-mark" title="Verified provider" aria-label="Verified provider">✓</span>
         </div>
         <div class="listing-bottom">
             <span>{% if listing.price_from %}From ₹{{ listing.price_from }}{% else %}Ask for pricing{% endif %}</span>
-            <span class="listing-actions"><a href="{% url 'provider_detail' listing.provider_id %}">View profile</a>{% if user.id != listing.provider_id and not user.is_staff %}{% if not user.is_authenticated or user.profile.role == 'customer' %}<a class="request-link" href="{% url 'booking_create' listing.id %}">Request service</a>{% endif %}{% endif %}</span>
+            <span class="listing-actions"><a href="{% url 'provider_detail' listing.provider_id %}">View profile</a>{% if user.id != listing.provider_id and not user.is_staff %}{% if not user.is_authenticated or user.profile.role == 'customer' %}<a class="request-link" href="{% url 'booking_create' listing.id %}">Book Now</a>{% endif %}{% endif %}</span>
         </div>
     </article>
     {% endfor %}

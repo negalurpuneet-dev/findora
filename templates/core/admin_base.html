@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#17251f">
     <title>{% block title %}Findora Admin{% endblock %}</title>
-    <link rel="stylesheet" href="{% static 'core/site.css' %}">
+    <link rel="stylesheet" href="{% static 'core/site.css' %}?v=profile-settings-1">
     <script src="{% static 'core/site.js' %}" defer></script>
 </head>
 <body class="staff-body">
@@ -26,7 +26,7 @@
             {% if user.is_superuser or perms.core.view_review %}<a href="{% url 'staff_reviews' %}">Reviews</a>{% endif %}
             {% if user.is_superuser or perms.core.view_complaint %}<a href="{% url 'staff_complaints' %}">Complaints</a>{% endif %}
             {% if user.is_superuser %}<a href="{% url 'team_admins' %}">Employee Management</a>{% endif %}
-            <a href="{% url 'staff_profile' %}">Admin Profile</a>
+            <a href="{% url 'profile' %}">My Profile</a>
         </nav>
         <div class="staff-sidebar-bottom">
             <span>{{ user.get_username }}</span>

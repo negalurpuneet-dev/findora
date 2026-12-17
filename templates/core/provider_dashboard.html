@@ -24,6 +24,7 @@
                 <div><span class="pill pill-warning">New request</span><h3>{{ booking.listing.title }}</h3>
                     <p>From {{ booking.customer.get_full_name|default:booking.customer.username }} · {{ booking.preferred_date }} at {{ booking.preferred_time|time:"g:i A" }}</p>
                     <p>{{ booking.issue_description }}</p><p>{{ booking.address }}, {{ booking.locality }}</p>
+                    {% with phone=booking.contact_phone|default:booking.customer.profile.phone %}<p>Customer phone: {{ phone|default:"Not provided" }}</p>{% endwith %}
                 </div>
                 <div class="action-row">
                     <form method="post" action="{% url 'booking_transition' booking.id %}" data-confirm="Accept this service request?">{% csrf_token %}<button class="button button-small" name="action" value="accept">Accept</button></form>
@@ -38,9 +39,11 @@
         <div class="section-heading"><div><p class="eyebrow">SCHEDULED WORK</p><h2>Active bookings</h2></div><a class="text-link" href="{% url 'booking_list' %}">View all bookings <span aria-hidden="true">→</span></a></div>
         {% if active_bookings %}
         <div class="booking-stack">{% for booking in active_bookings %}
-            <article class="booking-card"><div><span class="pill status-{{ booking.status }}">{{ booking.get_status_display }}</span><h3>{{ booking.listing.title }}</h3><p>{{ booking.customer.get_full_name|default:booking.customer.username }} · {{ booking.preferred_date }} at {{ booking.preferred_time|time:"g:i A" }}</p></div></article>
+            <article class="booking-card"><div><span class="pill status-{{ booking.status }}">{{ booking.get_status_display }}</span><h3>{{ booking.listing.title }}</h3><p>{{ booking.customer.get_full_name|default:booking.customer.username }} · {{ booking.preferred_date }} at {{ booking.preferred_time|time:"g:i A" }}</p>{% with phone=booking.contact_phone|default:booking.customer.profile.phone %}<p>Customer phone: {{ phone|default:"Not provided" }}</p>{% if phone %}<a class="button button-outline button-small" href="tel:{{ phone|cut:' ' }}">Call Customer</a>{% endif %}{% endwith %}{% if booking.status == 'accepted' %}<form method="post" action="{% url 'booking_transition' booking.id %}">{% csrf_token %}<button class="button button-small" name="action" value="start">Start service</button></form>{% elif booking.status == 'in_progress' %}<form method="post" action="{% url 'booking_transition' booking.id %}">{% csrf_token %}<button class="button button-small" name="action" value="complete">Complete service</button></form>{% endif %}</div></article>
         {% endfor %}</div>
         {% else %}<p class="muted">Accepted and in-progress services will appear here.</p>{% endif %}
+        <div class="section-heading"><div><p class="eyebrow">COMPLETED WORK</p><h2>Recently completed</h2></div></div>
+        {% if completed_bookings %}<div class="booking-stack">{% for booking in completed_bookings %}<article class="booking-card"><div><span class="pill status-completed">Completed</span><h3>{{ booking.listing.title }}</h3><p>{{ booking.customer.get_full_name|default:booking.customer.username }} · {{ booking.preferred_date }}</p></div></article>{% endfor %}</div>{% else %}<p class="muted">Completed services will appear here.</p>{% endif %}
         <div class="section-heading"><div><p class="eyebrow">YOUR CATALOG</p><h2>Your services</h2></div><a class="text-link" href="{% url 'listing_create' %}">Add a service <span aria-hidden="true">→</span></a></div>
         {% if listings %}
         <div class="service-manage-list">

@@ -1,9 +1,16 @@
+import re
+from io import BytesIO
+from tempfile import TemporaryDirectory
 from datetime import date, time, timedelta
 
+from django.contrib.auth import authenticate
 from django.contrib.auth.models import Group, Permission, User
 from django.contrib.contenttypes.models import ContentType
-from django.test import Client, TestCase
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core import mail
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
+from PIL import Image
 
 from .models import (
     Booking, BookingStatusHistory, Category, Complaint, Notification, Profile,
@@ -14,7 +21,11 @@ from .models import (
 class FindoraWorkflowTests(TestCase):
     def setUp(self):
         self.customer = User.objects.create_user(username='customer', password='Strong-test-pass-91')
-        Profile.objects.create(user=self.customer, role=Profile.Role.CUSTOMER)
+        Profile.objects.create(
+            user=self.customer,
+            role=Profile.Role.CUSTOMER,
+            phone='+91 98765 43210',
+        )
         self.provider = User.objects.create_user(username='provider', password='Strong-test-pass-92')
         Profile.objects.create(user=self.provider, role=Profile.Role.PROVIDER)
         ProviderProfile.objects.create(user=self.provider, business_name='Local Fixers',
@@ -30,19 +41,126 @@ class FindoraWorkflowTests(TestCase):
     def test_registration_creates_customer_profile_without_staff_access(self):
         response = self.client.post(reverse('register'), {
             'username': 'newcustomer', 'first_name': 'New', 'email': 'new@example.com',
-            'role': Profile.Role.CUSTOMER, 'password1': 'Strong-test-pass-94',
-            'password2': 'Strong-test-pass-94',
+            'phone': '98765 43210',
+            'role': Profile.Role.CUSTOMER, 'password1': 'password',
+            'password2': 'password',
         })
         self.assertRedirects(response, reverse('home'))
         user = User.objects.get(username='newcustomer')
         self.assertEqual(user.profile.role, Profile.Role.CUSTOMER)
+        self.assertEqual(user.profile.phone, '+91 98765 43210')
         self.assertFalse(user.is_staff)
+        self.assertNotEqual(user.password, 'password')
+        self.assertTrue(user.check_password('password'))
+        self.client.logout()
+        login_response = self.client.post(reverse('login'), {
+            'username': 'newcustomer',
+            'password': 'password',
+        })
+        self.assertRedirects(login_response, reverse('dashboard'))
+
+    def test_registration_requires_eight_characters_and_matching_passwords(self):
+        cases = (
+            ('shortpassword', 'short7!', 'short7!', 'at least 8 characters'),
+            ('mismatchedpassword', 'demo-password', 'other-password', 'didn’t match'),
+        )
+        for username, password1, password2, message in cases:
+            with self.subTest(username=username):
+                response = self.client.post(reverse('register'), {
+                    'username': username,
+                    'first_name': 'New',
+                    'email': f'{username}@example.com',
+                    'phone': '98765 43210',
+                    'role': Profile.Role.CUSTOMER,
+                    'password1': password1,
+                    'password2': password2,
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, message)
+                self.assertFalse(User.objects.filter(username=username).exists())
+
+    def test_signup_hides_global_password_help_and_renders_two_toggles(self):
+        response = self.client.get(reverse('register'))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, 'Your password can’t be too similar')
+        self.assertContains(response, 'aria-label="Show password"')
+        self.assertContains(response, 'aria-label="Show password confirmation"')
+
+    def test_registration_reports_duplicate_username_and_email(self):
+        User.objects.create_user(
+            username='existinguser', email='existing@example.com', password='Strong-test-pass-123',
+        )
+        cases = (
+            ('existinguser', 'available@example.com', 'username', 'username is already taken'),
+            ('availableuser', 'EXISTING@example.com', 'email', 'email already exists'),
+        )
+        for username, email, field, message in cases:
+            with self.subTest(field=field):
+                response = self.client.post(reverse('register'), {
+                    'username': username,
+                    'first_name': 'New',
+                    'email': email,
+                    'phone': '98765 43210',
+                    'role': Profile.Role.CUSTOMER,
+                    'password1': 'Strong-test-pass-124',
+                    'password2': 'Strong-test-pass-124',
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, message)
+                self.assertEqual(User.objects.filter(username='availableuser').count(), 0)
+
+    def test_registration_accepts_custom_usernames_and_they_can_log_in(self):
+        registrations = (
+            ('Alex Smith+helper!', 'alex.helper@example.com', 'Strong-test-pass-131'),
+            ('Mina (North) #2', 'mina.north@example.com', 'Strong-test-pass-132'),
+        )
+        for username, email, password in registrations:
+            with self.subTest(username=username):
+                response = self.client.post(reverse('register'), {
+                    'username': username,
+                    'first_name': 'New',
+                    'email': email,
+                    'phone': '98765 43210',
+                    'role': Profile.Role.CUSTOMER,
+                    'password1': password,
+                    'password2': password,
+                })
+                self.assertRedirects(response, reverse('home'))
+                self.assertTrue(User.objects.filter(username=username).exists())
+                self.client.logout()
+
+                login_response = self.client.post(reverse('login'), {
+                    'username': username,
+                    'password': password,
+                })
+                self.assertRedirects(login_response, reverse('dashboard'))
+                self.client.logout()
+
+    def test_registration_username_is_required_trimmed_and_has_no_rule_help_text(self):
+        response = self.client.get(reverse('register'))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, '150 characters or fewer')
+        self.assertNotContains(response, 'Letters, digits and @/./+/-/_ only')
+
+        response = self.client.post(reverse('register'), {
+            'username': '   ',
+            'first_name': 'New',
+            'email': 'blank.username@example.com',
+            'phone': '98765 43210',
+            'role': Profile.Role.CUSTOMER,
+            'password1': 'Strong-test-pass-133',
+            'password2': 'Strong-test-pass-133',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'This field is required.')
+        self.assertFalse(User.objects.filter(email='blank.username@example.com').exists())
 
     def test_public_registration_cannot_create_an_administrator(self):
         response = self.client.post(reverse('register'), {
             'username': 'publicadmin',
             'first_name': 'Public',
             'email': 'publicadmin@example.com',
+            'phone': '98765 43210',
             'role': 'admin',
             'password1': 'Strong-test-pass-108',
             'password2': 'Strong-test-pass-108',
@@ -60,7 +178,7 @@ class FindoraWorkflowTests(TestCase):
     def test_public_pages_render(self):
         home_response = self.client.get(reverse('home'))
         self.assertEqual(home_response.status_code, 200)
-        self.assertContains(home_response, 'href="/static/core/site.css"')
+        self.assertContains(home_response, 'href="/static/core/site.css?v=profile-settings-1"')
         self.assertContains(home_response, 'src="/static/core/site.js"')
         self.assertContains(home_response, f'href="{reverse("staff_login")}"')
         self.assertContains(home_response, 'Staff Admin')
@@ -71,6 +189,17 @@ class FindoraWorkflowTests(TestCase):
         self.assertEqual(self.client.get(reverse('register')).status_code, 200)
         self.assertEqual(self.client.get(reverse('category_detail', args=[self.category.slug])).status_code, 200)
         self.assertEqual(self.client.get(reverse('provider_detail', args=[self.provider.pk])).status_code, 200)
+
+    def test_provider_skills_are_shown_before_booking(self):
+        self.provider.provider_profile.skills = 'House wiring, Fan installation'
+        self.provider.provider_profile.save(update_fields=['skills'])
+
+        services_response = self.client.get(reverse('service_list'))
+        self.assertContains(services_response, 'House wiring, Fan installation')
+        self.assertContains(services_response, reverse('booking_create', args=[self.listing.pk]))
+
+        profile_response = self.client.get(reverse('provider_detail', args=[self.provider.pk]))
+        self.assertContains(profile_response, 'House wiring, Fan installation')
 
     def test_staff_login_includes_accessible_password_toggle(self):
         response = self.client.get(reverse('staff_login'))
@@ -158,15 +287,64 @@ class FindoraWorkflowTests(TestCase):
         response = self.client.get(reverse('register'), {'role': Profile.Role.PROVIDER})
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, '<option value="provider" selected>')
+        category, _ = Category.objects.get_or_create(name='Electrician')
         response = self.client.post(reverse('register'), {
             'username': 'newprovider', 'first_name': 'New', 'email': 'provider@example.com',
+            'phone': '+91 98765 43210',
             'role': Profile.Role.PROVIDER, 'password1': 'Strong-test-pass-95',
             'password2': 'Strong-test-pass-95',
+            'service_category': category.pk,
+            'skills': 'House wiring\nFan installation, house wiring',
+            'service_location': 'Springfield',
+            'service_area': 'North District',
+            'experience_years': '7',
         })
         self.assertRedirects(response, reverse('home'))
         user = User.objects.get(username='newprovider')
         self.assertEqual(user.profile.role, Profile.Role.PROVIDER)
+        self.assertEqual(user.profile.locality, 'Springfield')
         self.assertTrue(ProviderProfile.objects.filter(user=user).exists())
+        self.assertEqual(user.provider_profile.category, category)
+        self.assertEqual(user.provider_profile.skills, 'House wiring, Fan installation')
+        self.assertEqual(user.provider_profile.service_areas, 'North District')
+        self.assertEqual(user.provider_profile.experience_years, 7)
+        self.assertTrue(user.check_password('Strong-test-pass-95'))
+
+    def test_provider_signup_requires_skills(self):
+        category, _ = Category.objects.get_or_create(name='Plumber')
+        response = self.client.post(reverse('register'), {
+            'username': 'providerwithoutskills',
+            'first_name': 'New',
+            'email': 'providerwithoutskills@example.com',
+            'phone': '98765 43210',
+            'role': Profile.Role.PROVIDER,
+            'password1': 'Strong-test-pass-96',
+            'password2': 'Strong-test-pass-96',
+            'service_category': category.pk,
+            'service_location': 'Springfield',
+            'service_area': 'North District',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Add at least one skill to register as a service provider.')
+        self.assertFalse(User.objects.filter(username='providerwithoutskills').exists())
+
+    def test_provider_signup_requires_category_location_and_service_area(self):
+        response = self.client.post(reverse('register'), {
+            'username': 'providerwithoutdetails',
+            'first_name': 'New',
+            'email': 'providerwithoutdetails@example.com',
+            'phone': '98765 43210',
+            'role': Profile.Role.PROVIDER,
+            'password1': 'Strong-test-pass-97',
+            'password2': 'Strong-test-pass-97',
+            'skills': 'General repairs',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Choose a service category to register as a service provider.')
+        self.assertContains(response, 'Enter a city or town for your service location.')
+        self.assertContains(response, 'Enter a specific locality for your service area.')
+        self.assertFalse(User.objects.filter(username='providerwithoutdetails').exists())
+
 
     def test_invalid_price_filter_is_reported(self):
         response = self.client.get(reverse('service_list'), {'min_price': 'not-a-price'})
@@ -201,6 +379,7 @@ class FindoraWorkflowTests(TestCase):
         response = self.client.post(reverse('booking_create', args=[self.listing.pk]), {
             'issue_description': 'Kitchen tap is leaking',
             'address': '12 Example Street',
+            'contact_phone': '+91 98765 43210',
             'locality': 'Central',
             'preferred_date': (date.today() + timedelta(days=2)).isoformat(),
             'preferred_time': time(10, 30).isoformat(),
@@ -209,6 +388,7 @@ class FindoraWorkflowTests(TestCase):
         booking = Booking.objects.get(customer=self.customer)
         self.assertEqual(booking.status, Booking.Status.PENDING)
         self.assertEqual(booking.listing.provider, self.provider)
+        self.assertEqual(booking.contact_phone, '+91 98765 43210')
         self.assertEqual(self.provider.notifications.count(), 1)
 
     def test_provider_workflow_and_completed_booking_review(self):
@@ -227,11 +407,35 @@ class FindoraWorkflowTests(TestCase):
             self.assertRedirects(response, reverse('booking_list'))
             booking.refresh_from_db()
             self.assertEqual(booking.status, expected)
+            if expected == Booking.Status.ACCEPTED:
+                self.assertContains(self.client.get(reverse('booking_list')), 'Call Customer')
         self.client.force_login(self.customer)
         response = self.client.post(reverse('review_create', args=[booking.pk]), {'rating': 5, 'comment': 'Great work'})
         self.assertRedirects(response, reverse('booking_list'))
         self.assertEqual(Review.objects.get(booking=booking).rating, 5)
         self.assertEqual(BookingStatusHistory.objects.filter(booking=booking).count(), 3)
+        profile_response = self.client.get(reverse('provider_detail', args=[self.provider.pk]))
+        self.assertContains(profile_response, '5.0 / 5')
+        self.assertContains(profile_response, 'Great work')
+
+    def test_customer_cannot_cancel_after_provider_accepts(self):
+        booking = Booking.objects.create(
+            customer=self.customer,
+            listing=self.listing,
+            issue_description='Repair tap',
+            address='12 Example Street',
+            locality='Central',
+            preferred_date=date.today() + timedelta(days=1),
+            preferred_time=time(9),
+        )
+        self.client.force_login(self.provider)
+        self.client.post(reverse('booking_transition', args=[booking.pk]), {'action': 'accept'})
+
+        self.client.force_login(self.customer)
+        response = self.client.post(reverse('booking_transition', args=[booking.pk]), {'action': 'cancel'})
+        self.assertEqual(response.status_code, 404)
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, Booking.Status.ACCEPTED)
 
     def test_unrelated_user_cannot_transition_or_view_another_customers_booking(self):
         booking = Booking.objects.create(
@@ -260,6 +464,269 @@ class FindoraWorkflowTests(TestCase):
         self.assertContains(response, 'Your services')
         self.assertContains(response, 'Recent reviews')
         self.assertContains(response, 'Active bookings')
+
+    def test_registration_requires_and_normalizes_indian_phone_numbers(self):
+        registration_page = self.client.get(reverse('register'))
+        content = registration_page.content.decode()
+        self.assertLess(content.index('name="email"'), content.index('name="phone"'))
+        self.assertLess(content.index('name="phone"'), content.index('name="role"'))
+        self.assertContains(registration_page, 'type="tel"')
+
+        response = self.client.post(reverse('register'), {
+            'username': 'badphone',
+            'first_name': 'New',
+            'email': 'badphone@example.com',
+            'phone': '1234567890',
+            'role': Profile.Role.CUSTOMER,
+            'password1': 'Strong-test-pass-201',
+            'password2': 'Strong-test-pass-201',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Enter a valid Indian mobile number.')
+        self.assertFalse(User.objects.filter(username='badphone').exists())
+
+        response = self.client.post(reverse('register'), {
+            'username': 'goodphone',
+            'first_name': 'New',
+            'email': 'goodphone@example.com',
+            'phone': '+91-98765-43210',
+            'role': Profile.Role.CUSTOMER,
+            'password1': 'Strong-test-pass-202',
+            'password2': 'Strong-test-pass-202',
+        })
+        self.assertRedirects(response, reverse('home'))
+        self.assertEqual(User.objects.get(username='goodphone').profile.phone, '+91 98765 43210')
+
+    def test_profile_settings_and_editing_for_customer_provider_and_staff(self):
+        self.provider.provider_profile.category = self.category
+        self.provider.provider_profile.skills = 'Pipe fitting'
+        self.provider.provider_profile.service_areas = 'Central'
+        self.provider.provider_profile.experience_years = 4
+        self.provider.provider_profile.save()
+        owner = User.objects.create_superuser(
+            username='profileowner', email='profileowner@example.com', password='Strong-test-pass-203',
+        )
+
+        for user, role, login_view, password in (
+            (self.customer, 'Customer', 'login', 'Strong-test-pass-91'),
+            (self.provider, 'Service provider', 'login', 'Strong-test-pass-92'),
+            (owner, 'Staff/Admin', 'staff_login', 'Strong-test-pass-203'),
+        ):
+            with self.subTest(role=role):
+                login_response = self.client.post(reverse(login_view), {
+                    'username': user.username,
+                    'password': password,
+                })
+                self.assertEqual(login_response.status_code, 302)
+                response = self.client.get(reverse('profile'))
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, 'My Profile')
+                self.assertContains(response, role)
+                self.assertContains(response, 'Edit Profile')
+                self.assertContains(response, 'Change password')
+                if user.is_staff:
+                    self.assertNotContains(response, 'My Bookings')
+                else:
+                    self.assertContains(response, 'My Bookings')
+
+                edit_response = self.client.post(reverse('profile_update'), {
+                    'first_name': 'Updated',
+                    'last_name': 'Person',
+                    'email': f'updated-{user.pk}@example.com',
+                    'phone': '98765 43210',
+                    'service_category': self.category.pk,
+                    'skills': 'Electrical repair',
+                    'service_location': 'Davangere',
+                    'service_area': 'North locality',
+                    'experience_years': '8',
+                })
+                self.assertRedirects(edit_response, reverse('profile'))
+                user.refresh_from_db()
+                self.assertEqual(user.first_name, 'Updated')
+                self.assertEqual(user.email, f'updated-{user.pk}@example.com')
+                self.assertEqual(user.profile.phone, '+91 98765 43210')
+                if role == 'Service provider':
+                    self.assertEqual(user.profile.locality, 'Davangere')
+                    self.assertEqual(user.provider_profile.category, self.category)
+                    self.assertEqual(user.provider_profile.skills, 'Electrical repair')
+                    self.assertEqual(user.provider_profile.service_areas, 'North locality')
+                    self.assertEqual(user.provider_profile.experience_years, 8)
+                if user.is_staff:
+                    self.assertEqual(user.profile.role, Profile.Role.STAFF)
+                self.client.logout()
+
+    def test_profile_edit_cannot_change_another_user(self):
+        self.client.force_login(self.customer)
+        response = self.client.post(reverse('profile_update'), {
+            'user_id': self.other_customer.pk,
+            'first_name': 'My updated name',
+            'last_name': '',
+            'email': 'customer-updated@example.com',
+            'phone': '98765 43210',
+        })
+        self.assertRedirects(response, reverse('profile'))
+        self.other_customer.refresh_from_db()
+        self.assertNotEqual(self.other_customer.first_name, 'My updated name')
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.first_name, 'My updated name')
+
+    def test_profile_picture_uploads_validate_content_and_are_private(self):
+        users = (
+            self.customer,
+            self.provider,
+            User.objects.create_superuser(
+                username='pictureowner', email='pictureowner@example.com', password='Strong-test-pass-204',
+            ),
+        )
+        formats = (('JPEG', 'jpg'), ('JPEG', 'jpeg'), ('PNG', 'png'), ('WEBP', 'webp'))
+        with TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            for index, (image_format, extension) in enumerate(formats):
+                user = users[min(index, len(users) - 1)]
+                buffer = BytesIO()
+                Image.new('RGB', (16, 16), color='green').save(buffer, format=image_format)
+                upload = SimpleUploadedFile(
+                    f'avatar-{index}.{extension}',
+                    buffer.getvalue(),
+                    content_type=f'image/{extension}',
+                )
+                self.client.force_login(user)
+                response = self.client.post(reverse('profile_update'), {
+                    'first_name': user.first_name or 'Profile',
+                    'last_name': user.last_name,
+                    'email': user.email or f'picture-{user.pk}@example.com',
+                    'phone': '98765 43210',
+                    'profile_picture': upload,
+                })
+                self.assertRedirects(response, reverse('profile'))
+                user.profile.refresh_from_db()
+                self.assertTrue(user.profile.profile_picture.name)
+
+                photo_response = self.client.get(reverse('profile_photo'))
+                self.assertEqual(photo_response.status_code, 200)
+                self.assertEqual(photo_response['Content-Type'], {
+                    'jpg': 'image/jpeg',
+                    'jpeg': 'image/jpeg',
+                    'png': 'image/png',
+                    'webp': 'image/webp',
+                }[extension])
+                self.assertEqual(photo_response['Cache-Control'], 'private, no-store')
+                self.assertTrue(b''.join(photo_response.streaming_content))
+                self.assertEqual(
+                    self.client.get(f"/media/{user.profile.profile_picture.name}").status_code,
+                    404,
+                )
+
+            self.client.force_login(self.other_customer)
+            self.assertEqual(self.client.get(reverse('profile_photo')).status_code, 404)
+
+            self.client.force_login(self.customer)
+            invalid_upload = SimpleUploadedFile(
+                'not-an-image.png', b'not an image', content_type='image/png',
+            )
+            response = self.client.post(reverse('profile_update'), {
+                'first_name': 'Customer',
+                'last_name': self.customer.last_name,
+                'email': 'customer-picture@example.com',
+                'phone': '98765 43210',
+                'profile_picture': invalid_upload,
+            })
+            self.assertEqual(response.status_code, 200)
+            self.assertContains(response, 'Upload a valid JPG, JPEG, PNG, or WebP image.')
+
+    def test_profile_picture_rejects_uploads_over_five_megabytes(self):
+        upload = SimpleUploadedFile(
+            'large.png',
+            b'x' * (5 * 1024 * 1024 + 1),
+            content_type='image/png',
+        )
+        self.client.force_login(self.customer)
+        response = self.client.post(reverse('profile_update'), {
+            'first_name': self.customer.first_name,
+            'last_name': self.customer.last_name,
+            'email': self.customer.email,
+            'phone': '98765 43210',
+            'profile_picture': upload,
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'Choose an image no larger than 5 MB.')
+        self.assertFalse(self.customer.profile.profile_picture)
+
+    def test_password_change_checks_current_password_and_keeps_session(self):
+        self.client.force_login(self.customer)
+        change_page = self.client.get(reverse('password_change'))
+        self.assertEqual(change_page.status_code, 200)
+        self.assertContains(change_page, 'aria-label="Show old password"')
+        self.assertContains(change_page, 'aria-label="Show new password"')
+        self.assertContains(change_page, 'aria-label="Show new password confirmation"')
+        response = self.client.post(reverse('password_change'), {
+            'old_password': 'Strong-test-pass-91',
+            'new_password1': 'Another-strong-password-201!',
+            'new_password2': 'Another-strong-password-201!',
+        })
+        self.assertRedirects(response, reverse('profile'))
+        self.assertTrue(self.client.session.get('_auth_user_id'))
+        self.customer.refresh_from_db()
+        self.assertTrue(self.customer.check_password('Another-strong-password-201!'))
+        self.client.logout()
+        login_response = self.client.post(reverse('login'), {
+            'username': self.customer.username,
+            'password': 'Another-strong-password-201!',
+        })
+        self.assertRedirects(login_response, reverse('dashboard'))
+
+        self.client.logout()
+        self.client.force_login(self.other_customer)
+        invalid_response = self.client.post(reverse('password_change'), {
+            'old_password': 'incorrect-current-password',
+            'new_password1': 'Another-strong-password-201!',
+            'new_password2': 'different-password-202!',
+        })
+        self.assertEqual(invalid_response.status_code, 200)
+        self.assertContains(invalid_response, 'Your old password was entered incorrectly.')
+        self.assertContains(invalid_response, 'The two password fields didn’t match.')
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+    def test_password_reset_uses_secure_django_flow_without_email_enumeration(self):
+        employee = User.objects.create_user(
+            username='resetemployee',
+            email='resetemployee@example.com',
+            password='Old-employee-password-205!',
+            is_staff=True,
+        )
+        TeamAdminAccount.objects.create(user=employee, must_change_password=False)
+
+        response = self.client.post(reverse('password_reset'), {'email': employee.email})
+        self.assertRedirects(response, reverse('password_reset_done'))
+        self.assertEqual(len(mail.outbox), 1)
+        reset_url = re.search(r'http://testserver(?P<path>/password/reset/\S+)', mail.outbox[0].body).group('path')
+        confirmation = self.client.get(reset_url, follow=True)
+        self.assertEqual(confirmation.status_code, 200)
+        self.assertContains(confirmation, 'Set a new password')
+        self.assertContains(confirmation, 'aria-label="Show new password"')
+        self.assertContains(confirmation, 'aria-label="Show new password confirmation"')
+        response = self.client.post(confirmation.request['PATH_INFO'], {
+            'new_password1': 'Reset-employee-password-206!',
+            'new_password2': 'Reset-employee-password-206!',
+        })
+        self.assertRedirects(response, reverse('password_reset_complete'))
+        self.assertTrue(authenticate(username=employee.username, password='Reset-employee-password-206!'))
+        expired_link = self.client.get(reset_url)
+        self.assertContains(expired_link, 'This password reset link is invalid or has expired.')
+
+        response = self.client.post(reverse('password_reset'), {'email': 'unknown@example.com'})
+        self.assertRedirects(response, reverse('password_reset_done'))
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertContains(self.client.get(reverse('password_reset_done')), 'same whether or not an account exists')
+
+    def test_password_change_remains_csrf_protected(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.customer)
+        response = csrf_client.post(reverse('password_change'), {
+            'old_password': 'Strong-test-pass-91',
+            'new_password1': 'Another-strong-password-207!',
+            'new_password2': 'Another-strong-password-207!',
+        })
+        self.assertEqual(response.status_code, 403)
 
     def test_past_booking_date_is_rejected(self):
         self.client.force_login(self.customer)
@@ -308,7 +775,7 @@ class FindoraWorkflowTests(TestCase):
     def test_customer_and_provider_are_forbidden_from_admin_routes(self):
         for user in (self.customer, self.provider):
             self.client.force_login(user)
-            self.assertEqual(self.client.get(reverse('staff_login')).status_code, 403)
+            self.assertEqual(self.client.get(reverse('staff_login')).status_code, 200)
             for route in ('staff_dashboard', 'team_admins'):
                 response = self.client.get(reverse(route))
                 self.assertEqual(response.status_code, 403)

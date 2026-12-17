@@ -3,7 +3,12 @@
 {% block content %}
 <section class="provider-profile page-heading">
     <span class="avatar avatar-large">{{ provider.user.first_name|default:provider.user.username|slice:":1"|upper }}</span>
-    <div><p class="eyebrow">VERIFIED SERVICE PROVIDER</p><h1>{{ provider.business_name|default:provider.user.get_full_name|default:provider.user.username }}</h1><p>{{ provider.bio|default:"This provider has not added a bio yet." }}</p><p class="provider-facts">{{ provider.experience_years }} years experience <span>·</span> {{ provider.service_areas|default:"Service area not listed" }} <span>·</span> {{ provider.availability|default:"Availability not listed" }}</p></div>
+    <div><p class="eyebrow">VERIFIED SERVICE PROVIDER</p><h1>{{ provider.business_name|default:provider.user.get_full_name|default:provider.user.username }}</h1><p>{{ provider.bio|default:"This provider has not added a bio yet." }}</p><p class="provider-skills"><strong>Skills:</strong> {{ provider.skills|default:"Skills not listed yet" }}</p><p class="provider-facts">{{ provider.experience_years }} years experience <span>·</span> {{ provider.service_areas|default:"Service area not listed" }} <span>·</span> {{ provider.availability|default:"Availability not listed" }}</p><p class="provider-facts"><strong>Contact:</strong> {% if provider.user.profile.phone %}<a href="tel:{{ provider.user.profile.phone|cut:' ' }}">{{ provider.user.profile.phone }}</a>{% else %}Not provided{% endif %} <span>·</span> <strong>Rating:</strong> {% if average_rating %}{{ average_rating|floatformat:1 }} / 5{% else %}No reviews yet{% endif %}</p></div>
 </section>
 <section class="section"><div class="section-heading"><div><p class="eyebrow">AVAILABLE SERVICES</p><h2>Choose a service</h2></div></div>{% include 'core/listing_cards.html' with listings=listings %}</section>
+<section class="section">
+    <div class="section-heading"><div><p class="eyebrow">CUSTOMER FEEDBACK</p><h2>Reviews</h2></div></div>
+    {% if reviews %}<div class="review-grid">{% for review in reviews %}<article class="review-card"><span class="rating">{{ review.rating }} / 5 stars</span><p>{{ review.comment|default:"No written feedback." }}</p><small class="muted">{{ review.booking.customer.get_full_name|default:review.booking.customer.username }} · {{ review.created_at|date:"M j, Y" }}</small></article>{% endfor %}</div>
+    {% else %}<p class="muted">No customer reviews yet.</p>{% endif %}
+</section>
 {% endblock %}

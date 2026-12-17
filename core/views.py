@@ -5,15 +5,16 @@ from functools import wraps
 from django.contrib.auth import login, update_session_auth_hash
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth.views import PasswordResetConfirmView
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Avg, Case, Count, IntegerField, Q, When, Value
 from django.db.models.functions import TruncDate
-from django.http import Http404
+from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse
+from django.urls import reverse, reverse_lazy
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_POST
@@ -46,13 +47,21 @@ def staff_permission_required(permission):
         @wraps(view_func)
         @login_required(login_url='staff_login')
         def wrapped(request, *args, **kwargs):
-            if not request.user.is_staff or not (
-                request.user.is_superuser or request.user.has_perm(f'core.{permission}')
+            if not (
+                request.user.is_superuser
+                or (request.user.is_staff and request.user.has_perm(f'core.{permission}'))
             ):
                 raise PermissionDenied
             return view_func(request, *args, **kwargs)
         return wrapped
     return decorate
+
+
+def is_authorized_staff(user):
+    return user.is_superuser or (
+        user.is_staff
+        and any(permission.startswith('core.') for permission in user.get_all_permissions())
+    )
 
 
 def admin_landing_url(user):
@@ -82,19 +91,21 @@ def log_admin_action(request, action, target, summary):
     )
 
 
+class FindoraPasswordResetConfirmView(PasswordResetConfirmView):
+    def get_template_names(self):
+        if not self.validlink:
+            return ['core/password_reset_invalid.html']
+        return super().get_template_names()
+
+
 def staff_login(request):
-    if request.user.is_authenticated:
-        if not request.user.is_staff:
-            raise PermissionDenied
+    if request.user.is_authenticated and is_authorized_staff(request.user):
         return redirect(admin_landing_url(request.user))
 
     form = StaffLoginForm(request, data=request.POST or None)
     if request.method == 'POST' and form.is_valid():
         user = form.get_user()
-        allowed_staff = user.is_superuser or any(
-            permission.startswith('core.') for permission in user.get_all_permissions()
-        )
-        if not user.is_staff or not allowed_staff:
+        if not is_authorized_staff(user):
             form.add_error(None, 'This account is not authorized to use Findora administration.')
         else:
             login(request, user)
@@ -114,11 +125,7 @@ def staff_login(request):
 
 @login_required(login_url='staff_login')
 def staff_profile(request):
-    if not request.user.is_staff or not (
-        request.user.is_superuser or any(
-            permission.startswith('core.') for permission in request.user.get_all_permissions()
-        )
-    ):
+    if not is_authorized_staff(request.user):
         raise PermissionDenied
 
     form = StaffProfileForm(request.POST or None, instance=request.user)
@@ -131,7 +138,9 @@ def staff_profile(request):
 
 def home(request):
     categories = Category.objects.filter(is_active=True)
-    listings = recommended_listings(request).select_related('provider', 'category')[:6]
+    listings = recommended_listings(request).select_related(
+        'provider', 'provider__provider_profile', 'category',
+    )[:6]
     return render(request, 'core/home.html', {'categories': categories, 'listings': listings})
 
 
@@ -164,7 +173,7 @@ def recommended_listings(request):
 def service_list(request):
     listings = ServiceListing.objects.filter(
         is_active=True, provider__provider_profile__verified=True,
-    ).select_related('provider', 'category').annotate(
+    ).select_related('provider', 'provider__provider_profile', 'category').annotate(
         avg_rating=Avg('bookings__review__rating', filter=Q(bookings__review__is_public=True)),
     )
     query = request.GET.get('q', '').strip()
@@ -245,7 +254,16 @@ def provider_detail(request, provider_id):
     provider = get_object_or_404(ProviderProfile.objects.select_related('user'), user_id=provider_id, verified=True)
     listings = ServiceListing.objects.filter(provider=provider.user, is_active=True).select_related('category').annotate(
         avg_rating=Avg('bookings__review__rating', filter=Q(bookings__review__is_public=True)))
-    return render(request, 'core/provider_detail.html', {'provider': provider, 'listings': listings})
+    reviews = Review.objects.filter(
+        booking__listing__provider=provider.user,
+        is_public=True,
+    ).select_related('booking', 'booking__customer', 'booking__listing').order_by('-created_at')
+    return render(request, 'core/provider_detail.html', {
+        'provider': provider,
+        'listings': listings,
+        'reviews': reviews,
+        'average_rating': reviews.aggregate(value=Avg('rating'))['value'],
+    })
 
 
 def register(request):
@@ -255,15 +273,36 @@ def register(request):
     initial = {'role': requested_role} if requested_role in Profile.Role.values else None
     form = SignupForm(request.POST or None, initial=initial)
     if request.method == 'POST' and form.is_valid():
-        with transaction.atomic():
-            user = form.save()
-            role = form.cleaned_data['role']
-            Profile.objects.create(user=user, role=role)
-            if role == Profile.Role.PROVIDER:
-                ProviderProfile.objects.create(user=user)
-            login(request, user)
-        messages.success(request, 'Your Findora account is ready.')
-        return redirect('home')
+        try:
+            with transaction.atomic():
+                user = form.save()
+                role = form.cleaned_data['role']
+                profile = Profile.objects.create(
+                    user=user,
+                    role=role,
+                    phone=form.cleaned_data['phone'],
+                )
+                if role == Profile.Role.PROVIDER:
+                    profile.locality = form.cleaned_data['service_location']
+                    profile.save(update_fields=['locality', 'updated_at'])
+                    ProviderProfile.objects.create(
+                        user=user,
+                        category=form.cleaned_data['service_category'],
+                        skills=form.cleaned_data['skills'],
+                        service_areas=form.cleaned_data['service_area'],
+                        experience_years=form.cleaned_data.get('experience_years') or 0,
+                    )
+                login(request, user)
+        except IntegrityError:
+            if User.objects.filter(username__iexact=form.cleaned_data['username']).exists():
+                form.add_error('username', 'That username is already taken. Please choose another.')
+            elif User.objects.filter(email__iexact=form.cleaned_data['email']).exists():
+                form.add_error('email', 'An account with this email already exists.')
+            else:
+                raise
+        else:
+            messages.success(request, 'Your Findora account is ready.')
+            return redirect('home')
     return render(request, 'core/form_page.html', {'form': form, 'title': 'Create your account', 'submit_label': 'Register'})
 
 
@@ -276,7 +315,9 @@ def dashboard(request):
         raise Http404
     if profile and profile.role == Profile.Role.PROVIDER:
         provider_profile = getattr(request.user, 'provider_profile', None)
-        bookings = Booking.objects.filter(listing__provider=request.user).select_related('customer', 'listing')
+        bookings = Booking.objects.filter(listing__provider=request.user).select_related(
+            'customer', 'customer__profile', 'listing',
+        )
         return render(request, 'core/provider_dashboard.html', {
             'provider_profile': provider_profile,
             'incoming': bookings.filter(status=Booking.Status.PENDING)[:6],
@@ -285,6 +326,9 @@ def dashboard(request):
             'active_bookings': bookings.filter(
                 status__in=[Booking.Status.ACCEPTED, Booking.Status.IN_PROGRESS]
             ).order_by('preferred_date', 'preferred_time')[:5],
+            'completed_bookings': bookings.filter(
+                status=Booking.Status.COMPLETED,
+            ).order_by('-updated_at')[:5],
             'listings': ServiceListing.objects.filter(provider=request.user).select_related('category'),
             'active_count': bookings.filter(status__in=[Booking.Status.ACCEPTED, Booking.Status.IN_PROGRESS]).count(),
             'completed_count': bookings.filter(status=Booking.Status.COMPLETED).count(),
@@ -305,20 +349,92 @@ def dashboard(request):
 
 
 @login_required
-def profile_update(request):
-    profile, _ = Profile.objects.get_or_create(user=request.user)
-    form = ProfileForm(request.POST or None, instance=profile, initial={
-        'first_name': request.user.first_name, 'last_name': request.user.last_name, 'email': request.user.email,
+def profile_settings(request):
+    profile, _ = Profile.objects.get_or_create(
+        user=request.user,
+        defaults={
+            'role': (
+                Profile.Role.STAFF if request.user.is_staff
+                else Profile.Role.PROVIDER
+                if getattr(request.user, 'provider_profile', None)
+                else Profile.Role.CUSTOMER
+            ),
+        },
+    )
+    provider_profile = getattr(request.user, 'provider_profile', None)
+    if request.user.is_staff:
+        role_label = 'Staff/Admin'
+    elif profile.role == Profile.Role.PROVIDER:
+        role_label = Profile.Role.PROVIDER.label
+    else:
+        role_label = Profile.Role.CUSTOMER.label
+    return render(request, 'core/profile.html', {
+        'profile': profile,
+        'provider_profile': provider_profile,
+        'role_label': role_label,
     })
+
+
+@login_required
+def profile_update(request):
+    profile, _ = Profile.objects.get_or_create(
+        user=request.user,
+        defaults={
+            'role': (
+                Profile.Role.STAFF if request.user.is_staff
+                else Profile.Role.PROVIDER
+                if getattr(request.user, 'provider_profile', None)
+                else Profile.Role.CUSTOMER
+            ),
+        },
+    )
+    provider_profile = None
+    if profile.role == Profile.Role.PROVIDER:
+        provider_profile, _ = ProviderProfile.objects.get_or_create(user=request.user)
+    form = ProfileForm(
+        request.POST if request.method == 'POST' else None,
+        request.FILES if request.method == 'POST' else None,
+        user=request.user,
+        profile=profile,
+        provider_profile=provider_profile,
+    )
     if request.method == 'POST' and form.is_valid():
-        request.user.first_name = form.cleaned_data['first_name']
-        request.user.last_name = form.cleaned_data['last_name']
-        request.user.email = form.cleaned_data['email']
-        request.user.save()
-        form.save()
+        old_picture_name = profile.profile_picture.name
+        with transaction.atomic():
+            form.save()
+            new_picture_name = profile.profile_picture.name
+            if old_picture_name and old_picture_name != new_picture_name:
+                storage = profile.profile_picture.storage
+                transaction.on_commit(
+                    lambda name=old_picture_name, storage=storage: storage.delete(name),
+                )
         messages.success(request, 'Your profile has been updated.')
-        return redirect('dashboard')
-    return render(request, 'core/form_page.html', {'form': form, 'title': 'Your profile', 'submit_label': 'Save profile'})
+        return redirect('profile')
+    return render(request, 'core/profile_edit.html', {
+        'form': form,
+        'profile': profile,
+        'provider_profile': provider_profile,
+    })
+
+
+@login_required
+def profile_photo(request):
+    profile = get_object_or_404(Profile, user=request.user)
+    if not profile.profile_picture:
+        raise Http404
+    suffix = f".{profile.profile_picture.name.rsplit('.', 1)[-1].lower()}"
+    content_type = {
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.png': 'image/png',
+        '.webp': 'image/webp',
+    }.get(suffix)
+    if content_type is None:
+        raise Http404
+    response = FileResponse(profile.profile_picture.open('rb'), content_type=content_type)
+    response['Cache-Control'] = 'private, no-store'
+    response['X-Content-Type-Options'] = 'nosniff'
+    return response
 
 
 @login_required
@@ -370,7 +486,11 @@ def booking_create(request, booking_id):
     listing = get_object_or_404(ServiceListing, pk=booking_id, is_active=True, provider__provider_profile__verified=True)
     if listing.provider_id == request.user.id:
         raise Http404
-    form = BookingForm(request.POST or None)
+    customer_profile = request.user.profile
+    form = BookingForm(
+        request.POST or None,
+        initial={'contact_phone': customer_profile.phone},
+    )
     if request.method == 'POST' and form.is_valid():
         booking = form.save(commit=False)
         booking.customer = request.user
@@ -400,7 +520,9 @@ def booking_list(request):
     else:
         raise Http404
     return render(request, 'core/booking_list.html', {
-        'bookings': bookings.select_related('customer', 'listing', 'listing__provider').order_by('-created_at'),
+        'bookings': bookings.select_related(
+            'customer', 'customer__profile', 'listing', 'listing__provider',
+        ).order_by('-created_at'),
     })
 
 
@@ -421,7 +543,7 @@ def booking_transition(request, booking_id):
             ('in_progress', 'complete', True): Booking.Status.COMPLETED,
         }
         new_status = transitions.get((booking.status, action, is_provider))
-        if action == 'cancel' and is_customer and booking.status in {Booking.Status.PENDING, Booking.Status.ACCEPTED}:
+        if action == 'cancel' and is_customer and booking.status == Booking.Status.PENDING:
             new_status = Booking.Status.CANCELLED
         if not new_status:
             raise Http404
@@ -871,10 +993,12 @@ def staff_dashboard(request):
         'pending_provider_count': ProviderProfile.objects.filter(verified=False).count(),
         'booking_count': Booking.objects.count(),
         'pending_booking_count': Booking.objects.filter(status=Booking.Status.PENDING).count(),
+        'accepted_booking_count': Booking.objects.filter(status=Booking.Status.ACCEPTED).count(),
         'active_booking_count': Booking.objects.filter(
             status__in=[Booking.Status.ACCEPTED, Booking.Status.IN_PROGRESS],
         ).count(),
         'completed_count': Booking.objects.filter(status=Booking.Status.COMPLETED).count(),
+        'rejected_count': Booking.objects.filter(status=Booking.Status.REJECTED).count(),
         'cancelled_count': Booking.objects.filter(status=Booking.Status.CANCELLED).count(),
         'listing_count': ServiceListing.objects.count(),
         'category_count': Category.objects.count(),
