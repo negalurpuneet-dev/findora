@@ -178,7 +178,7 @@ class FindoraWorkflowTests(TestCase):
     def test_public_pages_render(self):
         home_response = self.client.get(reverse('home'))
         self.assertEqual(home_response.status_code, 200)
-        self.assertContains(home_response, 'href="/static/core/site.css?v=profile-settings-1"')
+        self.assertContains(home_response, 'href="/static/core/site.css?v=compact-layout-1"')
         self.assertContains(home_response, 'src="/static/core/site.js"')
         self.assertContains(home_response, f'href="{reverse("staff_login")}"')
         self.assertContains(home_response, 'Staff Admin')
@@ -189,6 +189,19 @@ class FindoraWorkflowTests(TestCase):
         self.assertEqual(self.client.get(reverse('register')).status_code, 200)
         self.assertEqual(self.client.get(reverse('category_detail', args=[self.category.slug])).status_code, 200)
         self.assertEqual(self.client.get(reverse('provider_detail', args=[self.provider.pk])).status_code, 200)
+
+    def test_welcome_intro_is_css_driven_and_homepage_only(self):
+        home_response = self.client.get(reverse('home'))
+        self.assertContains(home_response, 'class="welcome-overlay" data-welcome-overlay')
+        self.assertContains(home_response, 'Your neighborhood. Your services.')
+        self.assertNotContains(home_response, 'sessionStorage')
+        self.assertNotContains(home_response, 'localStorage')
+        self.assertNotContains(home_response, 'welcome-intro-pending')
+        for path in (reverse('login'), reverse('register'), reverse('service_list')):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 200)
+                self.assertNotContains(response, 'data-welcome-overlay')
 
     def test_provider_skills_are_shown_before_booking(self):
         self.provider.provider_profile.skills = 'House wiring, Fan installation'
