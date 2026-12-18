@@ -5,20 +5,20 @@
         <div class="listing-top">
             <span class="pill">{{ listing.category.name }}</span>
             <span class="rating">
-                {% if listing.avg_rating %}<svg viewBox="0 0 24 24" aria-label="Average rating"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"/></svg> {{ listing.avg_rating|floatformat:1 }}{% else %}No reviews yet{% endif %}
+                {% if listing.avg_rating %}<svg viewBox="0 0 24 24" aria-label="Average rating"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"/></svg> {{ listing.avg_rating|floatformat:1 }}{% if listing.review_count %} · {{ listing.review_count }} review{{ listing.review_count|pluralize }}{% endif %}{% else %}No reviews yet{% endif %}
             </span>
         </div>
         <h3><a href="{% url 'provider_detail' listing.provider_id %}">{{ listing.title }}</a></h3>
         <p>{{ listing.description|truncatewords:22 }}</p>
         <p class="listing-skills"><strong>Provider skills:</strong> {{ listing.provider.provider_profile.skills|default:"Not listed yet" }}</p>
         <div class="provider-line">
-            <span class="avatar" aria-hidden="true">{{ listing.provider.first_name|default:listing.provider.username|slice:":1"|upper }}</span>
-            <span class="provider-summary"><strong>{{ listing.provider.provider_profile.business_name|default:listing.provider.get_full_name|default:listing.provider.username }}</strong><small>{{ listing.service_area }} · {{ listing.provider.provider_profile.experience_years }} years' experience{% if listing.provider.profile.phone %} · {{ listing.provider.profile.phone }}{% endif %}</small></span>
+            {% if listing.provider.profile.profile_picture %}<img class="provider-photo" src="{% url 'provider_photo' listing.provider_id %}" alt="Profile photo of {{ listing.provider.provider_profile.business_name|default:listing.provider.get_full_name|default:listing.provider.username }}" loading="lazy">{% else %}<span class="avatar" aria-hidden="true">{{ listing.provider.first_name|default:listing.provider.username|slice:":1"|upper }}</span>{% endif %}
+            <span class="provider-summary"><strong>{{ listing.provider.provider_profile.business_name|default:listing.provider.get_full_name|default:listing.provider.username }}</strong><small>{{ listing.provider.provider_profile.service_areas|default:listing.service_area }}{% if listing.provider.profile.locality %} · {{ listing.provider.profile.locality }}{% endif %} · {{ listing.provider.provider_profile.experience_years }} years' experience · {{ listing.provider.provider_profile.availability|default:"Availability not listed" }}</small></span>
             <span class="verified-mark" title="Verified provider" aria-label="Verified provider">✓</span>
         </div>
         <div class="listing-bottom">
             <span>{% if listing.price_from %}From ₹{{ listing.price_from }}{% else %}Ask for pricing{% endif %}</span>
-            <span class="listing-actions"><a href="{% url 'provider_detail' listing.provider_id %}">View profile</a>{% if user.id != listing.provider_id and not user.is_staff %}{% if not user.is_authenticated or user.profile.role == 'customer' %}<a class="request-link" href="{% url 'booking_create' listing.id %}">Book Now</a>{% endif %}{% endif %}</span>
+            <span class="listing-actions"><a href="{% url 'provider_detail' listing.provider_id %}">View Profile</a>{% if user.id != listing.provider_id and not user.is_staff %}{% if not user.is_authenticated or user.profile.role == 'customer' %}<a class="request-link" href="{% url 'booking_create' listing.id %}{% if locality %}?locality={{ locality|urlencode }}{% endif %}">Book Service</a>{% endif %}{% endif %}</span>
         </div>
     </article>
     {% endfor %}

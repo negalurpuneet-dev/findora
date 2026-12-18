@@ -6,6 +6,7 @@ from datetime import date, time, timedelta
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import Group, Permission, User
 from django.contrib.contenttypes.models import ContentType
+from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core import mail
 from django.test import Client, TestCase, override_settings
@@ -175,10 +176,88 @@ class FindoraWorkflowTests(TestCase):
         self.assertContains(response, 'Pipe repair')
         self.assertContains(response, reverse('booking_create', args=[self.listing.pk]))
 
+    def test_category_and_locality_search_normalizes_case_and_whitespace(self):
+        self.listing.service_area = 'North   Central'
+        self.listing.save(update_fields=['service_area'])
+        self.provider.provider_profile.service_areas = ' North   Central '
+        self.provider.provider_profile.experience_years = 4
+        self.provider.provider_profile.availability = 'Weekdays'
+        self.provider.provider_profile.save()
+
+        other_provider = User.objects.create_user(username='south_provider', password='Strong-test-pass-301')
+        Profile.objects.create(user=other_provider, role=Profile.Role.PROVIDER, locality='South')
+        ProviderProfile.objects.create(
+            user=other_provider, service_areas='South', verified=True,
+        )
+        other_listing = ServiceListing.objects.create(
+            provider=other_provider, category=self.category, title='South pipe repair',
+            description='Repairs in a different area', service_area='South',
+        )
+        query = '  NORTH    CENTRAL '
+
+        search_response = self.client.get(
+            reverse('service_list'), {'category': self.category.pk, 'locality': query},
+        )
+        self.assertContains(search_response, 'Pipe repair')
+        self.assertNotContains(search_response, 'South pipe repair')
+        self.assertContains(search_response, "4 years' experience")
+        self.assertContains(search_response, 'Weekdays')
+        self.assertContains(search_response, 'Book Service')
+        self.assertEqual(search_response.context['locality'], 'NORTH CENTRAL')
+
+        category_response = self.client.get(
+            reverse('category_detail', args=[self.category.slug]), {'locality': query},
+        )
+        self.assertContains(category_response, 'Pipe repair')
+        self.assertNotContains(category_response, 'South pipe repair')
+        self.assertContains(category_response, 'View Profile')
+
+        next_category = Category.objects.create(name='Carpentry')
+        next_listing = ServiceListing.objects.create(
+            provider=self.provider, category=next_category, title='North cabinet repair',
+            description='Cabinet repair service', service_area='North Central',
+        )
+        retained_response = self.client.get(reverse('category_detail', args=[next_category.slug]))
+        self.assertContains(retained_response, next_listing.title)
+        self.assertNotContains(retained_response, other_listing.title)
+        self.assertEqual(retained_response.context['locality'], 'NORTH CENTRAL')
+
+    def test_registration_post_works_with_csrf_on_findora_vercel_origin(self):
+        hostname = 'findora-457w.vercel.app'
+        self.assertIn(f'https://{hostname}', settings.CSRF_TRUSTED_ORIGINS)
+        csrf_client = Client(enforce_csrf_checks=True)
+        registration_page = csrf_client.get(
+            reverse('register'), secure=True, HTTP_HOST=hostname,
+        )
+        self.assertEqual(registration_page.status_code, 200)
+        token = re.search(
+            r'name="csrfmiddlewaretoken" value="([^"]+)"',
+            registration_page.content.decode(),
+        ).group(1)
+
+        response = csrf_client.post(
+            reverse('register'),
+            {
+                'csrfmiddlewaretoken': token,
+                'username': 'csrfregistration',
+                'first_name': 'CSRF',
+                'email': 'csrfregistration@example.com',
+                'phone': '98765 43210',
+                'role': Profile.Role.CUSTOMER,
+                'password1': 'Strong-csrf-password-302!',
+                'password2': 'Strong-csrf-password-302!',
+            },
+            secure=True,
+            HTTP_HOST=hostname,
+            HTTP_ORIGIN=f'https://{hostname}',
+        )
+        self.assertRedirects(response, reverse('home'))
+        self.assertTrue(User.objects.filter(username='csrfregistration').exists())
+
     def test_public_pages_render(self):
         home_response = self.client.get(reverse('home'))
         self.assertEqual(home_response.status_code, 200)
-        self.assertContains(home_response, 'href="/static/core/site.css?v=compact-layout-1"')
+        self.assertContains(home_response, 'href="/static/core/site.css?v=local-provider-search-2"')
         self.assertContains(home_response, 'src="/static/core/site.js"')
         self.assertContains(home_response, f'href="{reverse("staff_login")}"')
         self.assertContains(home_response, 'Staff Admin')
@@ -629,6 +708,18 @@ class FindoraWorkflowTests(TestCase):
                     404,
                 )
 
+            self.client.force_login(self.provider)
+            provider_photo = self.client.get(reverse('provider_photo', args=[self.provider.pk]))
+            self.assertEqual(provider_photo.status_code, 200)
+            self.assertEqual(provider_photo['Content-Type'], 'image/jpeg')
+            self.assertTrue(b''.join(provider_photo.streaming_content))
+            self.provider.provider_profile.verified = False
+            self.provider.provider_profile.save(update_fields=['verified'])
+            self.assertEqual(
+                self.client.get(reverse('provider_photo', args=[self.provider.pk])).status_code,
+                404,
+            )
+
             self.client.force_login(self.other_customer)
             self.assertEqual(self.client.get(reverse('profile_photo')).status_code, 404)
 
@@ -782,8 +873,32 @@ class FindoraWorkflowTests(TestCase):
             response = self.client.get(page)
             self.assertEqual(response.status_code, 200)
             self.assertNotContains(response, '/admin/')
-            self.assertContains(response, f'href="{reverse("staff_login")}"')
+            self.assertNotContains(response, f'href="{reverse("staff_login")}"')
             self.assertNotContains(response, reverse('staff_dashboard'))
+
+    def test_staff_permissions_grant_only_their_customer_and_provider_pages(self):
+        employee = User.objects.create_user(
+            username='customer_provider_staff', password='Strong-test-pass-303', is_staff=True,
+        )
+        employee.user_permissions.add(
+            Permission.objects.get(codename='view_profile'),
+            Permission.objects.get(codename='view_providerprofile'),
+        )
+        self.client.force_login(employee)
+        customers_response = self.client.get(reverse('staff_customers'))
+        providers_response = self.client.get(reverse('staff_providers'))
+        self.assertEqual(customers_response.status_code, 200)
+        self.assertEqual(providers_response.status_code, 200)
+        self.assertContains(customers_response, self.customer.username)
+        self.assertContains(providers_response, self.provider.username)
+        self.assertEqual(self.client.get(reverse('staff_bookings')).status_code, 403)
+
+        for user in (self.customer, self.provider):
+            self.client.force_login(user)
+            for page in ('staff_customers', 'staff_providers'):
+                self.assertEqual(self.client.get(reverse(page)).status_code, 403)
+            dashboard_response = self.client.get(reverse('dashboard'))
+            self.assertNotContains(dashboard_response, 'Staff Admin')
 
     def test_customer_and_provider_are_forbidden_from_admin_routes(self):
         for user in (self.customer, self.provider):

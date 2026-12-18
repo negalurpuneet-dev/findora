@@ -24,7 +24,6 @@
                 <div><span class="pill pill-warning">New request</span><h3>{{ booking.listing.title }}</h3>
                     <p>From {{ booking.customer.get_full_name|default:booking.customer.username }} · {{ booking.preferred_date }} at {{ booking.preferred_time|time:"g:i A" }}</p>
                     <p>{{ booking.issue_description }}</p><p>{{ booking.address }}, {{ booking.locality }}</p>
-                    {% with phone=booking.contact_phone|default:booking.customer.profile.phone %}<p>Customer phone: {{ phone|default:"Not provided" }}</p>{% endwith %}
                 </div>
                 <div class="action-row">
                     <form method="post" action="{% url 'booking_transition' booking.id %}" data-confirm="Accept this service request?">{% csrf_token %}<button class="button button-small" name="action" value="accept">Accept</button></form>

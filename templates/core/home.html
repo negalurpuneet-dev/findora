@@ -28,7 +28,7 @@
                 {% for category in categories %}<option value="{{ category.id }}">{{ category.name }}</option>{% endfor %}
             </select>
             <label class="sr-only" for="home-locality">Your locality</label>
-            <input id="home-locality" name="locality" placeholder="Locality or area" autocomplete="address-level2">
+            <input id="home-locality" name="locality" value="{{ locality }}" placeholder="Locality or area" autocomplete="address-level2">
             <button class="button search-button" type="submit">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg>
                 <span>Search services</span>
@@ -58,7 +58,7 @@
     {% if categories %}
     <div class="category-grid">
         {% for category in categories %}
-        <a class="category-tile" href="{% url 'category_detail' category.slug %}" aria-label="Browse {{ category.name }} services">
+        <a class="category-tile" href="{% url 'category_detail' category.slug %}{% if locality %}?locality={{ locality|urlencode }}{% endif %}" aria-label="Browse {{ category.name }} services">
             <span class="category-symbol" aria-hidden="true">
                 {% if category.icon == 'home' %}<svg viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-6v-7h-4v7H4a1 1 0 0 1-1-1V10Z"/></svg>
                 {% elif category.icon == 'cleaning' %}<svg viewBox="0 0 24 24"><path d="m14 3 7 7-3 3-7-7 3-3ZM3 21l2-6 5-5 4 4-5 5-6 2Z"/></svg>

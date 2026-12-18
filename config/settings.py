@@ -51,7 +51,10 @@ if not SECRET_KEY:
         raise ImproperlyConfigured('Set DJANGO_SECRET_KEY before running with DJANGO_DEBUG=False.')
     SECRET_KEY = 'django-insecure-local-development-only'
 
-vercel_hosts = {'findora-pbk5tw85h-negalurpuneet-dev.vercel.app'}
+vercel_hosts = {
+    'findora-457w.vercel.app',
+    'findora-pbk5tw85h-negalurpuneet-dev.vercel.app',
+}
 for variable in ('VERCEL_URL', 'VERCEL_PROJECT_PRODUCTION_URL'):
     value = os.environ.get(variable, '').strip()
     if value:

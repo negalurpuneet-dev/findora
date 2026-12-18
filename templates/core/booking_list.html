@@ -18,14 +18,14 @@
                 <p>{{ booking.preferred_date }} at {{ booking.preferred_time|time:"g:i A" }} · {{ booking.locality }}</p>
                 <p>{{ booking.issue_description }}</p>
                 {% if user.id == booking.listing.provider_id %}
+                    {% if booking.status == 'accepted' or booking.status == 'in_progress' %}
                     {% with phone=booking.contact_phone|default:booking.customer.profile.phone %}
                     <p>Customer phone: {{ phone|default:"Not provided" }}</p>
                     {% if phone %}
-                        {% if booking.status == 'accepted' or booking.status == 'in_progress' %}
                         <a class="button button-outline button-small" href="tel:{{ phone|cut:' ' }}">Call Customer</a>
-                        {% endif %}
                     {% endif %}
                     {% endwith %}
+                    {% endif %}
                     <p>Service address: {{ booking.address }}</p>
                 {% endif %}
                 {% if booking.review %}<p class="rating">Rated {{ booking.review.rating }} out of 5 — {{ booking.review.comment|default:"No written feedback." }}</p>{% endif %}

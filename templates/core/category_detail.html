@@ -2,5 +2,15 @@
 {% block title %}{{ category.name }} services | Findora{% endblock %}
 {% block content %}
 <section class="page-heading"><p class="eyebrow">SERVICE CATEGORY</p><h1>{{ category.name }}</h1><p>{{ category.description|default:"Browse available verified professionals in this category." }}</p></section>
-<section class="section">{% include 'core/listing_cards.html' with listings=listings %}</section>
+<section class="section category-results">
+    <form class="search-form locality-search" method="get" action="{% url 'category_detail' category.slug %}">
+        <label for="category-locality">Your locality</label>
+        <input id="category-locality" name="locality" value="{{ locality }}" placeholder="Enter your locality" autocomplete="address-level2">
+        <button class="button" type="submit">Update locality</button>
+    </form>
+    <nav class="category-links" aria-label="Service categories">
+        {% for item in categories %}<a class="pill{% if item.pk == category.pk %} category-selected{% endif %}" href="{% url 'category_detail' item.slug %}{% if locality %}?locality={{ locality|urlencode }}{% endif %}">{{ item.name }}</a>{% endfor %}
+    </nav>
+    {% include 'core/listing_cards.html' with listings=listings locality=locality %}
+</section>
 {% endblock %}

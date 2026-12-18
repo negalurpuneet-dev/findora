@@ -5,6 +5,16 @@
     <div><p class="eyebrow">YOUR FINDORA</p><h1>Welcome, {{ user.first_name|default:user.username }}</h1><p>Keep track of your service requests and find your next local professional.</p></div>
     <a class="button" href="{% url 'service_list' %}">Find a service</a>
 </section>
+<section class="customer-search section" aria-labelledby="local-search-heading">
+    <div class="section-heading"><div><p class="eyebrow">START YOUR SEARCH</p><h2 id="local-search-heading">Find help in your locality</h2></div></div>
+    <form class="search-form" action="{% url 'service_list' %}" method="get">
+        <label class="sr-only" for="dashboard-category">Service category</label>
+        <select id="dashboard-category" name="category"><option value="">All categories</option>{% for category in categories %}<option value="{{ category.id }}">{{ category.name }}</option>{% endfor %}</select>
+        <label class="sr-only" for="dashboard-locality">Your locality</label>
+        <input id="dashboard-locality" name="locality" value="{{ locality }}" placeholder="Enter your locality" autocomplete="address-level2">
+        <button class="button" type="submit">Search services</button>
+    </form>
+</section>
 <section class="dashboard-stats" aria-label="Your booking overview">
     <article><span>Total requests</span><strong>{{ booking_count }}</strong></article>
     <article><span>Awaiting a response</span><strong>{{ pending_count }}</strong></article>

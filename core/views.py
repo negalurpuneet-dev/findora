@@ -1,6 +1,7 @@
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
+import re
 
 from django.contrib.auth import login, update_session_auth_hash
 from django.contrib import messages
@@ -137,20 +138,47 @@ def staff_profile(request):
 
 
 def home(request):
+    locality = saved_locality(request)
     categories = Category.objects.filter(is_active=True)
     listings = recommended_listings(request).select_related(
-        'provider', 'provider__provider_profile', 'category',
+        'provider', 'provider__profile', 'provider__provider_profile', 'category',
     )[:6]
-    return render(request, 'core/home.html', {'categories': categories, 'listings': listings})
+    return render(request, 'core/home.html', {
+        'categories': categories,
+        'listings': listings,
+        'locality': locality,
+    })
 
 
 def about(request):
     return render(request, 'core/about.html')
 
 
+def normalize_locality(value):
+    return ' '.join(value.split())
+
+
+def locality_pattern(value):
+    return r'\s+'.join(re.escape(part) for part in value.split())
+
+
+def saved_locality(request):
+    if 'locality' in request.GET:
+        locality = normalize_locality(request.GET.get('locality', ''))
+        request.session['service_locality'] = locality
+        return locality
+    if request.session.get('service_locality'):
+        return request.session['service_locality']
+    try:
+        profile = request.user.profile if request.user.is_authenticated else None
+    except Profile.DoesNotExist:
+        profile = None
+    return normalize_locality(profile.locality) if profile and profile.locality else ''
+
+
 def recommended_listings(request):
     listings = ServiceListing.objects.filter(
-        is_active=True, provider__provider_profile__verified=True,
+        is_active=True, provider__is_active=True, provider__provider_profile__verified=True,
     ).annotate(
         avg_rating=Avg('bookings__review__rating', filter=Q(bookings__review__is_public=True)),
         review_count=Count('bookings__review', filter=Q(bookings__review__is_public=True)),
@@ -171,14 +199,19 @@ def recommended_listings(request):
 
 
 def service_list(request):
+    if request.GET.get('clear') == '1':
+        request.session.pop('service_locality', None)
+        locality = ''
+    else:
+        locality = saved_locality(request)
     listings = ServiceListing.objects.filter(
-        is_active=True, provider__provider_profile__verified=True,
-    ).select_related('provider', 'provider__provider_profile', 'category').annotate(
+        is_active=True, provider__is_active=True, provider__provider_profile__verified=True,
+    ).select_related('provider', 'provider__profile', 'provider__provider_profile', 'category').annotate(
         avg_rating=Avg('bookings__review__rating', filter=Q(bookings__review__is_public=True)),
+        review_count=Count('bookings__review', filter=Q(bookings__review__is_public=True)),
     )
     query = request.GET.get('q', '').strip()
     category = request.GET.get('category', '').strip()
-    locality = request.GET.get('locality', '').strip()
     filter_errors = []
     if query:
         listings = listings.filter(Q(title__icontains=query) | Q(provider__first_name__icontains=query) |
@@ -190,8 +223,12 @@ def service_list(request):
         else:
             filter_errors.append('The selected category was invalid and has been ignored.')
     if locality:
-        listings = listings.filter(Q(service_area__icontains=locality) |
-                                   Q(provider__provider_profile__service_areas__icontains=locality))
+        pattern = locality_pattern(locality)
+        listings = listings.filter(
+            Q(service_area__iregex=pattern)
+            | Q(provider__provider_profile__service_areas__iregex=pattern)
+            | Q(provider__profile__locality__iregex=pattern)
+        )
     min_experience = request.GET.get('min_experience', '').strip()
     if min_experience:
         try:
@@ -241,12 +278,30 @@ def service_list(request):
 
 def category_detail(request, slug):
     category = get_object_or_404(Category, slug=slug, is_active=True)
+    locality = saved_locality(request)
+    listings = ServiceListing.objects.filter(
+        category=category,
+        is_active=True,
+        provider__is_active=True,
+        provider__provider_profile__verified=True,
+    ).select_related(
+        'provider', 'provider__profile', 'provider__provider_profile', 'category',
+    ).annotate(
+        avg_rating=Avg('bookings__review__rating', filter=Q(bookings__review__is_public=True)),
+        review_count=Count('bookings__review', filter=Q(bookings__review__is_public=True)),
+    )
+    if locality:
+        pattern = locality_pattern(locality)
+        listings = listings.filter(
+            Q(service_area__iregex=pattern)
+            | Q(provider__provider_profile__service_areas__iregex=pattern)
+            | Q(provider__profile__locality__iregex=pattern)
+        )
     return render(request, 'core/category_detail.html', {
         'category': category,
-        'listings': ServiceListing.objects.filter(category=category, is_active=True,
-            provider__provider_profile__verified=True).select_related('provider', 'provider__provider_profile')
-            .annotate(avg_rating=Avg('bookings__review__rating', filter=Q(bookings__review__is_public=True)))
-            .order_by('-avg_rating'),
+        'listings': listings.order_by('-avg_rating', '-review_count', 'title'),
+        'categories': Category.objects.filter(is_active=True),
+        'locality': locality,
     })
 
 
@@ -345,6 +400,8 @@ def dashboard(request):
         'reviews': Review.objects.filter(booking__customer=request.user, is_public=True)
             .select_related('booking', 'booking__listing', 'booking__listing__provider')
             .order_by('-created_at')[:5],
+        'categories': Category.objects.filter(is_active=True),
+        'locality': saved_locality(request),
     })
 
 
@@ -420,6 +477,21 @@ def profile_update(request):
 @login_required
 def profile_photo(request):
     profile = get_object_or_404(Profile, user=request.user)
+    return _profile_photo_response(profile)
+
+
+def provider_photo(request, provider_id):
+    provider = get_object_or_404(
+        ProviderProfile.objects.select_related('user__profile'),
+        user_id=provider_id,
+        user__is_active=True,
+        verified=True,
+    )
+    profile = get_object_or_404(Profile, user=provider.user)
+    return _profile_photo_response(profile)
+
+
+def _profile_photo_response(profile):
     if not profile.profile_picture:
         raise Http404
     suffix = f".{profile.profile_picture.name.rsplit('.', 1)[-1].lower()}"
@@ -489,7 +561,11 @@ def booking_create(request, booking_id):
     customer_profile = request.user.profile
     form = BookingForm(
         request.POST or None,
-        initial={'contact_phone': customer_profile.phone},
+        initial={
+            'contact_phone': customer_profile.phone,
+            'locality': normalize_locality(request.GET.get('locality', ''))
+            or normalize_locality(customer_profile.locality),
+        },
     )
     if request.method == 'POST' and form.is_valid():
         booking = form.save(commit=False)

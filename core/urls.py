@@ -9,6 +9,7 @@ urlpatterns = [
     path('services/', views.service_list, name='service_list'),
     path('services/<slug:slug>/', views.category_detail, name='category_detail'),
     path('providers/<int:provider_id>/', views.provider_detail, name='provider_detail'),
+    path('providers/<int:provider_id>/photo/', views.provider_photo, name='provider_photo'),
     path('register/', views.register, name='register'),
     path('login/', auth_views.LoginView.as_view(template_name='core/form_page.html', extra_context={'title': 'Welcome back', 'submit_label': 'Log in'}), name='login'),
     path('logout/', auth_views.LogoutView.as_view(), name='logout'),

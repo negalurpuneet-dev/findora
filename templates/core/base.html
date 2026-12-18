@@ -7,7 +7,7 @@
     <meta name="theme-color" content="#176b52">
     <meta name="description" content="Findora helps you discover local service professionals and track your booking requests.">
     <title>{% block title %}Findora | Find Local Help. Book with Confidence.{% endblock %}</title>
-    <link rel="stylesheet" href="{% static 'core/site.css' %}?v=compact-layout-1">
+    <link rel="stylesheet" href="{% static 'core/site.css' %}?v=local-provider-search-2">
     {% block head_scripts %}{% endblock %}
     <script src="{% static 'core/site.js' %}" defer></script>
 </head>
@@ -30,10 +30,12 @@
             <a href="{% url 'login' %}"{% if request.resolver_match.url_name == 'login' %} aria-current="page"{% endif %}>Log in</a>
             <a class="button button-small nav-join" href="{% url 'register' %}">Join Findora</a>
         {% endif %}
+        {% if not user.is_authenticated or user.is_superuser or perms.core.view_findora_dashboard or perms.core.view_category or perms.core.view_servicelisting or perms.core.view_providerprofile or perms.core.view_profile or perms.core.view_booking or perms.core.view_review or perms.core.view_complaint %}
         <a class="button button-small button-outline nav-staff" href="{% url 'staff_login' %}">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 2.9 8 7 10 4.1-2 7-5.5 7-10V6l-7-3Z"/><path d="m9.5 12 1.7 1.7 3.5-3.7"/></svg>
             Staff Admin
         </a>
+        {% endif %}
     </nav>
 </header>
 <main>
